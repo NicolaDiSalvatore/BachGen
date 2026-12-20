@@ -5,6 +5,9 @@ import numpy as np
 import torch
 import yaml
 
+# MLflow experiment that training, comparison and export share
+EXPERIMENT_NAME = "BachGen"
+
 
 def set_seed(seed: int):
     random.seed(seed)

@@ -9,6 +9,7 @@ from src import generate
 from src.export_model import export_best_model
 from src.export_model_direct import export_best_model_direct
 from src.models.transformer import MusicTransformer, create_model
+from src.utils import EXPERIMENT_NAME
 
 
 def make_model():
@@ -64,7 +65,7 @@ def mlflow_uri(tmp_path, monkeypatch):
 
 
 def test_mlflow_export_picks_best_epoch_loss(tmp_path, mlflow_uri):
-    mlflow.set_experiment("transformer_bach_dataset")
+    mlflow.set_experiment(EXPERIMENT_NAME)
     models = {}
     # "a" has the best checkpoint, even though its last epoch was worse than "b"
     for name, best_loss, last_loss in (("a", 0.2, 0.9), ("b", 0.5, 0.5)):
@@ -80,7 +81,7 @@ def test_mlflow_export_picks_best_epoch_loss(tmp_path, mlflow_uri):
 
 
 def test_mlflow_export_without_finished_runs(tmp_path, mlflow_uri):
-    mlflow.set_experiment("transformer_bach_dataset")
+    mlflow.set_experiment(EXPERIMENT_NAME)
     with mlflow.start_run():
         mlflow.log_metric("val_loss", 0.5)
     assert not export_best_model(output_path=str(tmp_path / "model.pth"), mlflow_uri=mlflow_uri)

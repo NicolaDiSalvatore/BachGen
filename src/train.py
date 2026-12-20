@@ -34,6 +34,7 @@ from src.data.dataset import BachDataset
 from src.data.vocab import get_vocab_size
 from src.early_stopping import EarlyStopping
 from src.models.transformer import MusicTransformer, PositionalMusicTransformer, create_model
+from src.utils import EXPERIMENT_NAME
 
 if torch.cuda.is_available():
     torch.backends.cudnn.benchmark = True
@@ -562,10 +563,9 @@ def main():
 
     mlflow.set_tracking_uri(args.mlflow_uri)
 
-    experiment_name = "transformer_bach_dataset"
-    mlflow.set_experiment(experiment_name)
+    mlflow.set_experiment(EXPERIMENT_NAME)
 
-    experiment_path = project_path / "experiments" / experiment_name
+    experiment_path = project_path / "experiments" / EXPERIMENT_NAME
     makedirs(experiment_path, exist_ok=True)
 
     run_path, run_id = None, None
@@ -693,9 +693,6 @@ def main():
             run_id, run_path = None, None
 
     print(f"run_id of the best model: {best_run_id}")
-
-    experiment_name = "transformer_bach_dataset"
-    mlflow.set_experiment(experiment_name)
 
     with mlflow.start_run():
         avg_test_loss = evaluate_model(best_overall_model, get_evaluation_loss_fn(loss_fn), test_loader, vocab_size)

@@ -4,7 +4,7 @@ import os
 import mlflow
 import torch
 
-from src.utils import build_export_data
+from src.utils import EXPERIMENT_NAME, build_export_data
 
 
 def export_best_model(run_id=None, output_path="deploy/model.pth", mlflow_uri="sqlite:///mlflow.db"):
@@ -14,7 +14,7 @@ def export_best_model(run_id=None, output_path="deploy/model.pth", mlflow_uri="s
     """
 
     mlflow.set_tracking_uri(mlflow_uri)
-    experiment_name = "transformer_bach_dataset"
+    experiment_name = EXPERIMENT_NAME
     mlflow.set_experiment(experiment_name)
 
     if run_id is None:

@@ -12,12 +12,11 @@ import mlflow
 from mlflow.tracking import MlflowClient
 
 from src.evaluate import DATA_PATH, evaluate_model, load_model
-
-EXPERIMENT = "transformer_bach_dataset"
+from src.utils import EXPERIMENT_NAME
 
 
 def finished_runs(sweep: str) -> list:
-    runs = mlflow.search_runs(experiment_names=[EXPERIMENT], filter_string=f"tags.sweep = '{sweep}'", output_format="list")
+    runs = mlflow.search_runs(experiment_names=[EXPERIMENT_NAME], filter_string=f"tags.sweep = '{sweep}'", output_format="list")
     return [run for run in runs if "best_validation_loss" in run.data.metrics]
 
 
