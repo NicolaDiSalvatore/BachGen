@@ -4,6 +4,7 @@ import tempfile
 import time
 import zipfile
 
+import gradio as gr
 import pytest
 import torch
 from fastapi.testclient import TestClient
@@ -104,3 +105,11 @@ def test_failed_run_leaves_no_folder(client, monkeypatch, tmp_path):
     monkeypatch.setattr(api_main, "generate_sequences", fail)
     assert generate(client).status_code == 500
     assert not list(tmp_path.glob(f"{api_main.API_RUN_PREFIX}*"))
+
+
+def test_web_page_length_limit():
+    length_input = api_main.length_input
+    assert length_input.preprocess(api_main.MAX_SEQUENCE_LENGTH) == api_main.MAX_SEQUENCE_LENGTH
+    for length in (31, api_main.MAX_SEQUENCE_LENGTH + 1):
+        with pytest.raises(gr.Error):
+            length_input.preprocess(length)

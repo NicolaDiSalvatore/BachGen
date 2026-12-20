@@ -347,7 +347,11 @@ with gr.Blocks(title="Bach Chorale Generator") as demo:
     with gr.Row():
         with gr.Column():
             length_input = gr.Number(
-                label="Length (Tokens)", value=256, minimum=32, step=16
+                label=f"Length (Tokens, max {MAX_SEQUENCE_LENGTH})",
+                value=256,
+                minimum=32,
+                maximum=MAX_SEQUENCE_LENGTH,
+                step=16,
             )
             start_pitch_slider = gr.Slider(
                 minimum=36, maximum=84, value=60, step=1, label="Start Pitch (MIDI)"
