@@ -7,6 +7,7 @@
 # - add mixed precision training: useful when using gpu, to lower memory usage (using fp16 for most of the operations, while fp32 for critical operations ) while having the same accuracy
 
 import argparse
+import copy
 import dataclasses
 import json
 import random
@@ -40,6 +41,9 @@ if torch.cuda.is_available():
     torch.backends.cudnn.allow_tf32 = True
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+# Stored in checkpoints: those without it used a label-smoothed loss, which is on a different scale
+VALIDATION_METRIC = "cross_entropy"
 
 
 def upload_checkpoint_to_mlflow(checkpoint_path: Path, artifact_name: str = None):
@@ -145,6 +149,19 @@ def generate_configs(config: Config, search_space: dict):
         yield replace(config, **dict(zip(keys, combo)))
 
 
+def get_evaluation_loss_fn(loss_fn: CrossEntropyLoss) -> CrossEntropyLoss:
+    """Plain cross-entropy with the same padding token: label smoothing is only for training."""
+    return CrossEntropyLoss(ignore_index=loss_fn.ignore_index)
+
+
+def restore_rng_state(rng_state: dict):
+    random.setstate(rng_state["python"])
+    np.random.set_state(rng_state["numpy"])
+    torch.set_rng_state(rng_state["torch"].cpu())
+    if torch.cuda.is_available() and len(rng_state["cuda"]) == torch.cuda.device_count():
+        torch.cuda.set_rng_state_all([state.cpu() for state in rng_state["cuda"]])
+
+
 def evaluate_model(model: MusicTransformer, loss_fn: CrossEntropyLoss, loader: DataLoader, vocab_size: int):
     total_loss = 0
     total_tokens = 0
@@ -162,8 +179,10 @@ def evaluate_model(model: MusicTransformer, loss_fn: CrossEntropyLoss, loader: D
             outputs = model(inputs)
             loss = loss_fn(outputs.reshape(batch_size * seq_len, vocab_size),
                            targets.reshape(batch_size * seq_len))
-            total_loss += loss.item() * targets.numel()
-            total_tokens += targets.numel()
+            # The loss is averaged over real tokens only, so padding must not count in the weight
+            num_tokens = (targets != loss_fn.ignore_index).sum().item()
+            total_loss += loss.item() * num_tokens
+            total_tokens += num_tokens
 
     avg_loss = total_loss / total_tokens
     return avg_loss
@@ -216,7 +235,7 @@ def train_and_validate_one_epoch(
             optimizer.zero_grad()
 
 
-        num_tokens = targets.numel()
+        num_tokens = (targets != loss_fn.ignore_index).sum().item()
         total_loss += loss.item() * accumulation_steps * num_tokens
         total_tokens += num_tokens
         print(f"Loss at epoch {epoch_index} and batch {i}: {loss.item() * accumulation_steps}")
@@ -226,8 +245,10 @@ def train_and_validate_one_epoch(
 
     writer.add_scalar("Training Loss Per Epoch", avg_train_loss, epoch_index)
 
-    avg_validation_loss = evaluate_model(model, loss_fn, validation_loader, vocab_size)
+    avg_validation_loss = evaluate_model(model, get_evaluation_loss_fn(loss_fn), validation_loader, vocab_size)
     scheduler.step(avg_validation_loss)
+    # Update before saving, so a resumed run doesn't lose this epoch from the count
+    early_stopping(avg_validation_loss)
 
 
 
@@ -246,6 +267,7 @@ def train_and_validate_one_epoch(
         'feedforward_hidden_dim': model.feedforward_hidden_dim,
         'num_decoder_layers': model.num_decoder_layers,
         'num_attention_heads': model.num_attention_heads,
+        'validation_metric': VALIDATION_METRIC,
         'early_stopping_counter': early_stopping.counter,
         'early_stopping_best_loss': early_stopping.best_loss,
         "rng_state": {
@@ -345,6 +367,7 @@ def train_and_validate(config: Config,
     start_epoch = 1
     best_validation_loss = float("inf")
     best_epoch = None
+    best_model = None
     if checkpoint is not None:
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
@@ -372,6 +395,15 @@ def train_and_validate(config: Config,
         best_validation_loss = best_checkpoint["avg_validation_loss"]
         best_epoch = best_checkpoint["epoch"]
 
+        if checkpoint.get("validation_metric") != VALIDATION_METRIC:
+            print("Old checkpoint: recomputing the best validation loss with the current metric")
+            best_validation_loss = evaluate_model(best_model, get_evaluation_loss_fn(loss_fn), validation_loader, vocab_size)
+            early_stopping.best_loss = best_validation_loss
+            scheduler.best = best_validation_loss
+
+        # Last step before training: building the models above also uses random numbers
+        restore_rng_state(checkpoint["rng_state"])
+
     scaler = GradScaler(enabled=torch.cuda.is_available())
 
     for epoch in range(start_epoch, config.epochs+1):
@@ -382,15 +414,10 @@ def train_and_validate(config: Config,
         model, optimizer, scheduler, avg_train_loss, avg_validation_loss = train_and_validate_one_epoch(
             epoch, writer, model, optimizer, scheduler, early_stopping, loss_fn, checkpoints_path, training_loader, validation_loader, vocab_size, accumulation_steps, scaler)
 
-        early_stopping(avg_validation_loss)
-
-        if early_stopping.should_stop:
-            print(f"Early stopping triggered at epoch {epoch}")
-            break
-
         if avg_validation_loss < best_validation_loss:
             best_validation_loss = avg_validation_loss
-            best_model = model
+            # Copy, because training keeps changing `model` in place
+            best_model = copy.deepcopy(model)
             best_epoch = epoch
 
             torch.save({
@@ -400,6 +427,7 @@ def train_and_validate(config: Config,
                 'scheduler_state_dict': scheduler.state_dict(),
                 'avg_train_loss': avg_train_loss,
                 'avg_validation_loss': avg_validation_loss,
+                'validation_metric': VALIDATION_METRIC,
                 'attention_hidden_size': config.attention_hidden_size,
                 'feedforward_hidden_dim': config.feedforward_hidden_size,
                 'num_decoder_layers': config.num_decoder_layers,
@@ -418,8 +446,14 @@ def train_and_validate(config: Config,
         mlflow.log_metric("train_loss", avg_train_loss, step=epoch)
         mlflow.log_metric("val_loss", avg_validation_loss, step=epoch)
 
+        if early_stopping.should_stop:
+            print(f"Early stopping triggered at epoch {epoch}")
+            break
 
     writer.close()
+
+    if best_model is None:
+        raise RuntimeError("No best model: the validation loss never had a valid value")
 
     return best_model, best_validation_loss, best_epoch
 
@@ -565,7 +599,13 @@ def main():
         starting_config = args.starting_config
 
 
-    for i, config in enumerate(configs, start=get_starting_config_id(run_id, starting_config)):
+    first_config = get_starting_config_id(run_id, starting_config)
+    if not 0 <= first_config < len(configs):
+        raise ValueError(f"Starting config {first_config} doesn't exist: there are {len(configs)} configs")
+
+    best_overall_validation_loss = float("inf")
+
+    for i, config in enumerate(configs[first_config:], start=first_config):
 
         num_workers = 4 if torch.cuda.is_available() else 0
         pin_memory = True if torch.cuda.is_available() else False
@@ -592,7 +632,6 @@ def main():
         print(f"Rest token: {1}")
         print(f"Vocab size: {vocab_size}")
         print(f"CONFIG {i}")
-        best_overall_validation_loss = float("inf")
         random.seed(config.seed)
         np.random.seed(config.seed)
         torch.manual_seed(config.seed)
@@ -600,7 +639,7 @@ def main():
         torch.cuda.manual_seed_all(config.seed)
 
         with start_or_resume_run(run_id) as run:
-            if args.run is not None and get_starting_config_id(run_id) == i:
+            if run_id is not None:
                 print(f"Resuming from config {i} and run_id {run.info.run_id}")
             else:
                 print(f"Starting new run with id {run.info.run_id}")
@@ -642,7 +681,8 @@ def main():
                 mlflow.log_metric("best_validation_loss", best_validation_loss)
                 mlflow.set_tag(f"run_id_config{i}", run.info.run_id)
 
-            run_id = None
+            # Only the first config resumes: the next ones start from scratch
+            run_id, run_path = None, None
 
     print(f"run_id of the best model: {best_run_id}")
 
@@ -650,7 +690,7 @@ def main():
     mlflow.set_experiment(experiment_name)
 
     with mlflow.start_run():
-        avg_test_loss = evaluate_model(best_overall_model, loss_fn, test_loader, vocab_size)
+        avg_test_loss = evaluate_model(best_overall_model, get_evaluation_loss_fn(loss_fn), test_loader, vocab_size)
         mlflow.pytorch.log_model(
             best_overall_model,
             artifact_path="best_model",
@@ -658,7 +698,7 @@ def main():
         )
 
         mlflow.set_tag("epoch_of_best_overall_validation_loss", str(best_overall_epoch))
-        mlflow.set_tag("run_id_of_best_overall_model", run.info.run_id)
+        mlflow.set_tag("run_id_of_best_overall_model", best_run_id)
         mlflow.set_tag("config_id", str(best_overall_config))
         mlflow.log_metric("validation_loss", best_overall_validation_loss)
         mlflow.log_metrics({
