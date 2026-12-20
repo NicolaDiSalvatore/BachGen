@@ -28,6 +28,12 @@ def get_min_pitch_from_model(model):
     return 36
 
 
+def get_start_pitch_range(model):
+    """Lowest and highest MIDI pitch the model has a token for (tokens 0 and 1 are pad and rest)."""
+    lowest = get_min_pitch_from_model(model) - 6
+    return lowest, lowest + model.vocab_size - 3
+
+
 def generate_sequences(model: MusicTransformer, length: int, start_midi_pitch=60, temperature=1.0, top_k=0, top_p=0.9, num_sequences: int = 1, seed: int = None):
     """
     Generates a music sequence using the model.
@@ -42,6 +48,9 @@ def generate_sequences(model: MusicTransformer, length: int, start_midi_pitch=60
             torch.cuda.manual_seed_all(seed)
     
     min_pitch = get_min_pitch_from_model(model) - 6
+    lowest, highest = get_start_pitch_range(model)
+    if not lowest <= start_midi_pitch <= highest:
+        raise ValueError(f"start_midi_pitch must be between {lowest} and {highest}, got {start_midi_pitch}")
     start_token = encode_pitch(start_midi_pitch, min_pitch)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -60,7 +69,7 @@ def generate_sequences(model: MusicTransformer, length: int, start_midi_pitch=60
 
 
                 if top_k > 0:
-                    top_k_vals, _ = torch.topk(logits, top_k)
+                    top_k_vals, _ = torch.topk(logits, min(top_k, logits.size(-1)))
                     min_val = top_k_vals[:, -1]
                     logits[logits < min_val.unsqueeze(1)] = float('-inf')
 
