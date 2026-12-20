@@ -122,6 +122,13 @@ Generates chorales and compares them with Bach's on eleven musical features, suc
 
 Compare models using the same number of samples and the same length. The score can't judge everything, so listen to the results too.
 
+To compare every finished run of a training sweep:
+
+```bash
+python -m src.train --config src/config/musical_position.yaml
+python -m src.compare_runs --sweep musical_position
+```
+
 ---
 
 ## Testing

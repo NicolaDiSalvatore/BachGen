@@ -33,7 +33,7 @@ from src.data.dataloader import collate_fn
 from src.data.dataset import BachDataset
 from src.data.vocab import get_vocab_size
 from src.early_stopping import EarlyStopping
-from src.models.transformer import MusicTransformer
+from src.models.transformer import MusicTransformer, PositionalMusicTransformer, create_model
 
 if torch.cuda.is_available():
     torch.backends.cudnn.benchmark = True
@@ -139,6 +139,7 @@ class Config:
     attn_dropout: float
     attn_proj_dropout: float
     weight_decay: float
+    musical_position: bool = False
 
 
 def generate_configs(config: Config, search_space: dict):
@@ -267,6 +268,7 @@ def train_and_validate_one_epoch(
         'feedforward_hidden_dim': model.feedforward_hidden_dim,
         'num_decoder_layers': model.num_decoder_layers,
         'num_attention_heads': model.num_attention_heads,
+        'musical_position': isinstance(model, PositionalMusicTransformer),
         'validation_metric': VALIDATION_METRIC,
         'early_stopping_counter': early_stopping.counter,
         'early_stopping_best_loss': early_stopping.best_loss,
@@ -318,7 +320,8 @@ def train_and_validate(config: Config,
         json.dump(dataclasses.asdict(config), f)
 
     if checkpoint is not None:
-        model = MusicTransformer(seq_len=max_seq_len,
+        model = create_model(musical_position=checkpoint.get("musical_position", False),
+                                 seq_len=max_seq_len,
                                  vocab_size=vocab_size,
                                  attention_hidden_dim=checkpoint["attention_hidden_size"],
                                  feedforward_hidden_dim=checkpoint["feedforward_hidden_dim"],
@@ -333,7 +336,8 @@ def train_and_validate(config: Config,
         print(f"Missing keys: {missing_keys}")
         print(f"Unexpected keys: {unexpected_keys}")
     else:
-        model = MusicTransformer(seq_len=max_seq_len,
+        model = create_model(musical_position=config.musical_position,
+                                 seq_len=max_seq_len,
                                  vocab_size=vocab_size,
                                  attention_hidden_dim=config.attention_hidden_size,
                                  feedforward_hidden_dim=config.feedforward_hidden_size,
@@ -377,7 +381,8 @@ def train_and_validate(config: Config,
         early_stopping.best_loss = checkpoint['early_stopping_best_loss']
         print(f"Restored early stopping: counter={early_stopping.counter}, best_loss={early_stopping.best_loss}")
         best_checkpoint = torch.load(run_path / "checkpoints" / "best_val.pth", weights_only=False, map_location=DEVICE)
-        best_model = MusicTransformer(seq_len=max_seq_len,
+        best_model = create_model(musical_position=best_checkpoint.get("musical_position", False),
+                                      seq_len=max_seq_len,
                                       vocab_size=vocab_size,
                                       attention_hidden_dim=best_checkpoint["attention_hidden_size"],
                                       feedforward_hidden_dim=best_checkpoint["feedforward_hidden_dim"],
@@ -432,6 +437,7 @@ def train_and_validate(config: Config,
                 'feedforward_hidden_dim': config.feedforward_hidden_size,
                 'num_decoder_layers': config.num_decoder_layers,
                 'num_attention_heads': config.num_attention_heads,
+                'musical_position': isinstance(best_model, PositionalMusicTransformer),
                 "rng_state": {
                     "torch": torch.get_rng_state(),
                     "cuda": torch.cuda.get_rng_state_all(),
@@ -658,6 +664,8 @@ def main():
                     raise e
 
             mlflow.set_tag("config_id", str(i))
+            # Lets src.compare_runs find every run of this sweep
+            mlflow.set_tag("sweep", Path(args.config).stem)
 
             best_model, best_validation_loss, best_epoch = train_and_validate(
                 config, experiment_path, loss_fn, training_loader, validation_loader, vocab_size, max_seq_len, run.info.run_id, run_path, config.accumulation_steps

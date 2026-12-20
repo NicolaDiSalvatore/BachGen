@@ -1,0 +1,18 @@
+# Does telling the model the voice and place in the beat of each note help?
+# Two seeds each, with the deployed model's size and dropout.
+search_space:
+  attention_hidden_size: [256]
+  feedforward_hidden_size: [512]
+  num_decoder_layers: [4]
+  num_attention_heads: [8]
+  epochs: [150]
+  seed: [0, 1]
+  learning_rate: [0.0003]
+  batch_size: [8]
+  accumulation_steps: [1]
+  embed_dropout: [0.1]
+  ffn_dropout: [0.2]
+  attn_dropout: [0.2]
+  attn_proj_dropout: [0.1]
+  weight_decay: [0.01]
+  musical_position: [false, true]

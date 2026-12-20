@@ -22,7 +22,8 @@ import torch
 
 from rendering.midi import sequences_to_midi
 from src.generate import generate_sequences
-from src.models.transformer import MusicTransformer
+from src.models.transformer import MusicTransformer, create_model
+from src.utils import build_export_data
 
 PROJECT_PATH = Path(__file__).resolve().parents[1]
 DATA_PATH = PROJECT_PATH / "data" / "raw" / "Jsb16thSeparated.json"
@@ -240,12 +241,14 @@ class CopyDetector:
 
 
 def load_model(path: Path) -> MusicTransformer:
-    """Load deploy/model.pth, either a whole model or the format the export scripts write."""
+    """Load a whole model, an exported model or a training checkpoint."""
     checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     if isinstance(checkpoint, torch.nn.Module):
         return checkpoint.eval()
+    if "config" not in checkpoint:
+        checkpoint = build_export_data(checkpoint)
     config = dict(checkpoint["config"])
-    model = MusicTransformer(attention_hidden_dim=config.pop("attention_hidden_size"), **config)
+    model = create_model(attention_hidden_dim=config.pop("attention_hidden_size"), **config)
     model.load_state_dict(checkpoint["model_state_dict"])
     return model.eval()
 
@@ -275,6 +278,14 @@ def evaluate(samples: list[np.ndarray], data: dict, seed: int = 0) -> dict:
     result["real_longest_copy_beats"] = [detector.longest_copy(r) / STEPS_PER_BEAT for r in real]
     result["samples"], result["beats"] = len(samples), steps / STEPS_PER_BEAT
     return result
+
+
+def evaluate_model(model, data: dict, samples: int, length: int, seed: int = 0, **sampling) -> tuple[dict, list[np.ndarray]]:
+    """Generate samples that start from the notes Bach's sopranos start from, and score them."""
+    real_starts = [piece[0][0] for piece in data["train"] if piece[0][0] >= 0]
+    start_pitches = random.Random(seed).choices(real_starts, k=samples)
+    generated = generate_samples(model, start_pitches, length, seed, **sampling)
+    return evaluate(generated, data, seed), generated
 
 
 def print_report(result: dict):
@@ -311,13 +322,8 @@ def main():
     if args.length // 4 > max(len(piece) for piece in data["train"]):
         parser.error("--length is longer than every real chorale")
 
-    # Start from the notes Bach's sopranos start from
-    real_starts = [piece[0][0] for piece in data["train"] if piece[0][0] >= 0]
-    start_pitches = random.Random(args.seed).choices(real_starts, k=args.samples)
     sampling = {"temperature": args.temperature, "top_k": args.top_k, "top_p": args.top_p}
-    samples = generate_samples(load_model(args.model), start_pitches, args.length, args.seed, **sampling)
-
-    result = evaluate(samples, data, args.seed)
+    result, samples = evaluate_model(load_model(args.model), data, args.samples, args.length, args.seed, **sampling)
     result["settings"] = {"model": str(args.model), "length": args.length, "seed": args.seed, **sampling}
     print_report(result)
 

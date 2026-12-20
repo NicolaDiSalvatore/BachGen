@@ -8,7 +8,7 @@ import torch
 from src import generate
 from src.export_model import export_best_model
 from src.export_model_direct import export_best_model_direct
-from src.models.transformer import MusicTransformer
+from src.models.transformer import MusicTransformer, create_model
 
 
 def make_model():
@@ -36,7 +36,7 @@ def assert_exported(path, expected):
     """Rebuild the model from the exported file the way api/main.py does."""
     exported = torch.load(path, weights_only=False)
     config = dict(exported["config"])
-    model = MusicTransformer(attention_hidden_dim=config.pop("attention_hidden_size"), **config)
+    model = create_model(attention_hidden_dim=config.pop("attention_hidden_size"), **config)
     model.load_state_dict(exported["model_state_dict"])
     assert (model.vocab_size, model.seq_len) == (60, 48)
     for name, weights in expected.state_dict().items():
