@@ -100,6 +100,18 @@ Invoke-WebRequest -Uri "http://localhost:7860/api/download/$run_id" -OutFile "ba
 
 ---
 
+## Data
+
+The current model was trained on the [JSB Chorales dataset](https://github.com/czhuang/JSB-Chorales-dataset), which is included in `data/`. Its source doesn't state a license.
+
+Work has started on using the [370 chorales edited by Craig Stuart Sapp](https://github.com/craigsapp/bach-370-chorales), because they tell repeated notes apart from held ones. They aren't included here, because they are for non-commercial use only. To download them:
+
+```bash
+python scripts/download_chorales.py
+```
+
+---
+
 ## Measuring quality
 
 ```bash
@@ -131,4 +143,6 @@ Full BibTeX citations in [`references.bib`](./references.bib).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+- **Code:** MIT — see [LICENSE](LICENSE).
+- **Sapp's chorales:** Copyright (C) 2009 Craig Stuart Sapp, [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). The MIT license doesn't cover them.
+- **Models trained on Sapp's chorales:** will be released under CC BY-NC-SA 4.0. The currently published model doesn't use them.
