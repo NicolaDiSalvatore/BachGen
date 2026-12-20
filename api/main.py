@@ -1,8 +1,11 @@
 import logging
 import os
+import re
+import secrets
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 import zipfile
 from contextlib import asynccontextmanager
@@ -19,7 +22,7 @@ from pydantic import BaseModel, Field
 from huggingface_hub import hf_hub_download
 
 from rendering.midi import sequences_to_midi
-from src.generate import generate_sequences
+from src.generate import generate_sequences, get_start_pitch_range
 from src.models.transformer import MusicTransformer
 
 
@@ -155,6 +158,27 @@ app = FastAPI(
 
 MAX_SEQUENCE_LENGTH = 2048
 MAX_SAMPLES = 16
+MAX_SEED = 2**32 - 1  # largest seed NumPy accepts
+RUN_TTL_SECONDS = 3600
+API_RUN_PREFIX = "transformer_bach_dataset_"
+GRADIO_RUN_PREFIX = "gradio_bach_"
+
+
+def resolve_seed(seed):
+    """Return the given seed, or a fresh random one when it is missing or 0."""
+    return int(seed) if seed else secrets.randbelow(MAX_SEED) + 1
+
+
+def remove_expired_runs():
+    """Delete output folders from runs older than RUN_TTL_SECONDS."""
+    cutoff = time.time() - RUN_TTL_SECONDS
+    for prefix in (API_RUN_PREFIX, GRADIO_RUN_PREFIX):
+        for run_dir in Path(tempfile.gettempdir()).glob(f"{prefix}*"):
+            try:
+                if run_dir.is_dir() and run_dir.stat().st_mtime < cutoff:
+                    shutil.rmtree(run_dir, ignore_errors=True)
+            except OSError:
+                continue
 
 
 class GenerateRequest(BaseModel):
@@ -166,7 +190,7 @@ class GenerateRequest(BaseModel):
         0.9, ge=0.0, le=1.0, description="Top-p (nucleus) sampling (0.0 to disable)"
     )
     start_pitch: int = Field(60, ge=21, le=108, description="MIDI start pitch")
-    seed: int = Field(None, ge=0, description="Random seed for reproducibility (optional)")
+    seed: int | None = Field(None, ge=0, le=MAX_SEED, description="Random seed for reproducibility (omit or 0 for random)")
 
 
 class GenerateResponse(BaseModel):
@@ -177,7 +201,7 @@ class GenerateResponse(BaseModel):
     top_k: int
     top_p: float
     start_pitch: int
-    seed: int = None
+    seed: int
     download_url: str
 
 
@@ -201,7 +225,13 @@ def generate(req: GenerateRequest):
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:6]
     logger.info(f"Starting generation run {run_id}")
 
-    tmp_dir = Path(tempfile.mkdtemp(prefix=f"transformer_bach_dataset_{run_id}"))
+    lowest, highest = get_start_pitch_range(model)
+    if not lowest <= req.start_pitch <= highest:
+        raise HTTPException(status_code=422, detail=f"start_pitch must be between {lowest} and {highest}")
+
+    seed = resolve_seed(req.seed)
+    remove_expired_runs()
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"{API_RUN_PREFIX}{run_id}"))
 
     try:
         sequences = generate_sequences(
@@ -212,7 +242,7 @@ def generate(req: GenerateRequest):
             top_k=req.top_k,
             top_p=req.top_p,
             num_sequences=req.n_samples,
-            seed=req.seed,
+            seed=seed,
         )
 
         midi_paths = sequences_to_midi(sequences, tmp_dir, return_output_paths=True)
@@ -232,20 +262,25 @@ def generate(req: GenerateRequest):
             top_k=req.top_k,
             top_p=req.top_p,
             start_pitch=req.start_pitch,
-            seed=req.seed,
-            download_url=f"/download/{run_id}",
+            seed=seed,
+            download_url=f"/api/download/{run_id}",
         )
 
     except Exception as e:
         logger.exception("Generation failed")
+        shutil.rmtree(tmp_dir, ignore_errors=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.get("/api/download/{run_id}")
 def download(run_id: str):
 
+    # Only accept real run ids, so wildcards can't match someone else's run
+    if not re.fullmatch(r"[0-9]{8}_[0-9]{6}_[0-9a-f]{6}", run_id):
+        raise HTTPException(status_code=404, detail="Run not found")
+
     tmp_root = Path(tempfile.gettempdir())
-    matches = list(tmp_root.glob(f"transformer_bach_dataset_{run_id}*"))
+    matches = list(tmp_root.glob(f"{API_RUN_PREFIX}{run_id}*"))
 
     if not matches:
         raise HTTPException(status_code=404, detail="Run not found")
@@ -273,9 +308,10 @@ def gradio_generate(length_tokens, temperature, top_k, top_p, start_pitch, tempo
         logger.info(f"Generating with tempo_bpm: {tempo_value}, seed: {seed}")
         
         run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
-        tmp_dir = Path(tempfile.mkdtemp(prefix=f"gradio_bach_{run_id}"))
+        remove_expired_runs()
+        tmp_dir = Path(tempfile.mkdtemp(prefix=f"{GRADIO_RUN_PREFIX}{run_id}"))
 
-        seed_value = int(seed) if seed is not None and seed > 0 else None
+        seed_value = resolve_seed(seed)
         
         sequences = generate_sequences(
             model=model,

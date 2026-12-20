@@ -100,6 +100,6 @@ def sequences_to_midi(
         output_paths.append(output_path)
         pm.write(output_path)
 
-        if return_output_paths:
-            return output_paths
+    if return_output_paths:
+        return output_paths
 
