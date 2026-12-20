@@ -100,6 +100,18 @@ Invoke-WebRequest -Uri "http://localhost:7860/api/download/$run_id" -OutFile "ba
 
 ---
 
+## Measuring quality
+
+```bash
+python -m src.evaluate --samples 32
+```
+
+Generates chorales and compares them with Bach's on eleven musical features, such as parallel fifths, chords, melodic intervals and rhythm. A score of 1.0 means they are as close to Bach as other real chorales; higher is worse. It also checks for passages copied from the training chorales. The report and MIDI files are saved in `outputs/evaluation/`.
+
+Compare models using the same number of samples and the same length. The score can't judge everything, so listen to the results too.
+
+---
+
 ## Testing
 
 ```bash
