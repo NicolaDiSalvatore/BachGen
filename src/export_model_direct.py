@@ -1,10 +1,10 @@
 import glob
 import os
 
-import numpy as np
 import torch
 
-torch.serialization.add_safe_globals([np._core.multiarray._reconstruct])
+from src.utils import build_export_data
+
 
 def export_best_model_direct(experiments_dir="experiments/transformer_bach_dataset", output_path="deploy/model.pth"):
     """
@@ -51,21 +51,7 @@ def export_best_model_direct(experiments_dir="experiments/transformer_bach_datas
         try:
             checkpoint = torch.load(best_checkpoint_path, map_location='cpu', weights_only=False)
 
-            export_data = {
-                'model_state_dict': checkpoint['model_state_dict'],
-                'config': {
-                    'attention_hidden_size': checkpoint.get('attention_hidden_size'),
-                    'feedforward_hidden_dim': checkpoint.get('feedforward_hidden_dim'),
-                    'num_decoder_layers': checkpoint.get('num_decoder_layers'),
-                    'num_attention_heads': checkpoint.get('num_attention_heads'),
-                    'embed_dropout': 0.0,
-                    'ffn_dropout': 0.0,
-                    'attn_dropout': 0.0,
-                    'attn_proj_dropout': 0.0,
-                    'vocab_size': 92,
-                    'seq_len': 2048
-                }
-            }
+            export_data = build_export_data(checkpoint)
 
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
             torch.save(export_data, output_path)

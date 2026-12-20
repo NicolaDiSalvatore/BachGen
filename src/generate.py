@@ -17,6 +17,8 @@ from src.data.dataset import BachDataset
 from src.data.vocab import encode_pitch
 from src.models.transformer import MusicTransformer
 
+DEFAULT_MODEL_URI = "models:/TransformerBachDataset/latest"  # the name src.train registers
+
 # improvement: start pitches with 4 values (SATB) and the average present in the training set
 
 def get_min_pitch_from_model(model):
@@ -108,6 +110,7 @@ def generate_sequences(model: MusicTransformer, length: int, start_midi_pitch=60
 
 def save_config(config: dict, output_path: Path, timestamp: str) -> None:
     config_path = Path(output_path / "configs" / f"{timestamp}.json")
+    config_path.parent.mkdir(parents=True, exist_ok=True)
     with open(config_path, "w") as f:
         json.dump(config, f)
 
@@ -116,6 +119,7 @@ def save_config(config: dict, output_path: Path, timestamp: str) -> None:
 
 def save_sequences(sequences: list, output_path: Path, timestamp: str) -> None:
     sequences_path = Path(output_path / "sequences")
+    sequences_path.mkdir(parents=True, exist_ok=True)
     for i, seq in enumerate(sequences):
         print(seq.dtype)
         torch.save(seq, os.path.join(sequences_path, f"{timestamp}_sample{i + 1}.pt"))
@@ -123,20 +127,13 @@ def save_sequences(sequences: list, output_path: Path, timestamp: str) -> None:
     print(f"Sequences saved to {sequences_path}")
 
 
-def generate_music(num_sequences: int, sequence_length: int, temperature: float, top_k: int, top_p: float, seed: int, start_midi_pitch: int = 60, return_sequences: bool = False):
+def generate_music(num_sequences: int, sequence_length: int, temperature: float, top_k: int, top_p: float, seed: int, start_midi_pitch: int = 60, return_sequences: bool = False, model_uri: str = DEFAULT_MODEL_URI, mlflow_uri: str = "sqlite:///mlflow.db"):
     project_path = Path(dirname(dirname(abspath(__file__))))
     print(f"project_path: {project_path}")
 
 
     print(f"Sequence length: {sequence_length}")
-    experiment_name = "transformer_bach_dataset"
-    experiment = mlflow.get_experiment_by_name(experiment_name)
-    if experiment is None:
-        print(f"Experiment '{experiment_name}' does not exist.")
-    mlflow.set_experiment(experiment_name)
-
-    mlflow.set_registry_uri(f"file:///{project_path / 'mlflow_db' / 'mlflow.db'}")
-
+    mlflow.set_tracking_uri(mlflow_uri)
 
     client = MlflowClient()
     for m in client.search_registered_models():
@@ -145,7 +142,6 @@ def generate_music(num_sequences: int, sequence_length: int, temperature: float,
         for v in versions:
             print(f"Version: {v.version}, Stage: {v.current_stage}, Run ID: {v.run_id}")
 
-    model_uri = "models:/TransformerBachDatasetModel/3"
     model = mlflow.pytorch.load_model(model_uri)
 
     random.seed(seed)
@@ -190,9 +186,11 @@ def main():
     parser.add_argument("--top_p", type=float, default=0.9, help="Top-p (nucleus) sampling (0.0 to disable)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--start_pitch", type=int, default=60, help="MIDI pitch to start generation (default: 60 Middle C)")
+    parser.add_argument("--model-uri", type=str, default=DEFAULT_MODEL_URI, help=f"MLflow model to load (default: {DEFAULT_MODEL_URI})")
+    parser.add_argument("--mlflow-uri", type=str, default="sqlite:///mlflow.db", help="MLflow tracking URI (default: the one src.train uses)")
     args = parser.parse_args()
 
-    generate_music(args.num_sequences, args.sequence_length, args.temperature, args.top_k, args.top_p, args.seed, start_midi_pitch=args.start_pitch)
+    generate_music(args.num_sequences, args.sequence_length, args.temperature, args.top_k, args.top_p, args.seed, start_midi_pitch=args.start_pitch, model_uri=args.model_uri, mlflow_uri=args.mlflow_uri)
 
 
 if __name__ == "__main__":

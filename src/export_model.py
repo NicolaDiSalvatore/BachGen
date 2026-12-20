@@ -4,14 +4,16 @@ import os
 import mlflow
 import torch
 
+from src.utils import build_export_data
 
-def export_best_model(run_id=None, output_path="deploy/model.pth"):
+
+def export_best_model(run_id=None, output_path="deploy/model.pth", mlflow_uri="sqlite:///mlflow.db"):
     """
     Exports the best model from MLflow to a standalone file.
     If run_id is None, it tries to find the best run from the experiment.
     """
 
-    mlflow.set_tracking_uri("sqlite:///mlflow_db/mlflow.db")
+    mlflow.set_tracking_uri(mlflow_uri)
     experiment_name = "transformer_bach_dataset"
     mlflow.set_experiment(experiment_name)
 
@@ -20,17 +22,17 @@ def export_best_model(run_id=None, output_path="deploy/model.pth"):
 
         runs = mlflow.search_runs(
             experiment_names=[experiment_name],
-            order_by=["metrics.val_loss ASC"],
+            order_by=["metrics.best_validation_loss ASC"],
             max_results=1
         )
 
-        if runs.empty:
-            print("No runs found in experiment.")
+        if runs.empty or "metrics.best_validation_loss" not in runs or runs["metrics.best_validation_loss"].isna().all():
+            print("No completed training runs found in experiment.")
             return False
 
         best_run = runs.iloc[0]
         run_id = best_run.run_id
-        val_loss = best_run["metrics.val_loss"]
+        val_loss = best_run["metrics.best_validation_loss"]
         print(f"Found best run: {run_id} with validation loss: {val_loss}")
     else:
         print(f"Using specified run_id: {run_id}")
@@ -48,24 +50,10 @@ def export_best_model(run_id=None, output_path="deploy/model.pth"):
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
 
-        checkpoint = torch.load(local_path, map_location=torch.device('cpu'))
+        checkpoint = torch.load(local_path, map_location=torch.device('cpu'), weights_only=False)
 
 
-        export_data = {
-            'model_state_dict': checkpoint['model_state_dict'],
-            'config': {
-                'attention_hidden_size': checkpoint['attention_hidden_size'],
-                'feedforward_hidden_dim': checkpoint['feedforward_hidden_dim'],
-                'num_decoder_layers': checkpoint['num_decoder_layers'],
-                'num_attention_heads': checkpoint['num_attention_heads'],
-                'embed_dropout': 0.0,
-                'ffn_dropout': 0.0,
-                'attn_dropout': 0.0,
-                'attn_proj_dropout': 0.0,
-                'vocab_size': 92,
-                'seq_len': 2048
-            }
-        }
+        export_data = build_export_data(checkpoint)
 
         torch.save(export_data, output_path)
         print(f"Successfully exported model to {output_path}")
@@ -78,6 +66,8 @@ def export_best_model(run_id=None, output_path="deploy/model.pth"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--run_id", type=str, help="Specific MLflow run ID to export")
+    parser.add_argument("--mlflow-uri", type=str, default="sqlite:///mlflow.db",
+                        help="MLflow tracking URI (default: the one src.train uses)")
     args = parser.parse_args()
 
-    export_best_model(args.run_id)
+    export_best_model(args.run_id, mlflow_uri=args.mlflow_uri)
