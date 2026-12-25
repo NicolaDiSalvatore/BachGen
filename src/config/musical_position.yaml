@@ -1,12 +1,12 @@
 # Does telling the model the voice and place in the beat of each note help?
-# Two seeds each, with the deployed model's size and dropout.
+# Four seeds each, because the first two gave mixed results. With the deployed model's size and dropout.
 search_space:
   attention_hidden_size: [256]
   feedforward_hidden_size: [512]
   num_decoder_layers: [4]
   num_attention_heads: [8]
   epochs: [150]
-  seed: [0, 1]
+  seed: [0, 1, 2, 3]
   learning_rate: [0.0003]
   batch_size: [8]
   accumulation_steps: [1]
