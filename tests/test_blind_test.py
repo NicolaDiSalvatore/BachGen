@@ -14,7 +14,7 @@ SIZES = dict(vocab_size=60, seq_len=48, attention_hidden_dim=16, feedforward_hid
 def test_answer_key_matches_the_files(tmp_path, monkeypatch):
     # Each fake model always sings its own pitch
     monkeypatch.setattr(blind_test, "generate_samples",
-                        lambda pitch, starts, length, seed: [np.full((length // 4, 4), pitch) for _ in starts])
+                        lambda pitch, starts, length, seed: [(np.full((length // 4, 4), pitch), None) for _ in starts])
     folder = tmp_path / "test"
     blind_test.make_test({"low": 50, "high": 70}, [60] * 30, 16, 0, folder)
 

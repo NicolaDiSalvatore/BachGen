@@ -97,6 +97,7 @@ chor130 and bwv324 (BWV 324), bwv261, bwv374, bwv4.8 and bwv48.3, all for irregu
 
 ## Known limits
 
+- chor252 (BWV 362, validation) changes metre partway. Training skips it, because the model is told the metre only once, so 388 chorales are used.
 - It has about 9% less training music than the original data: 50,224 steps against about 55,000.
 - 351 of the 382 original pieces have a close match here, with at least half of their passages in common. The other 31 have none in the same rhythm: their edition differs, or they are missing.
 

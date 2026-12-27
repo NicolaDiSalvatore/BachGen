@@ -38,6 +38,8 @@ def score_run(client: MlflowClient, run, data: dict, samples: int, length: int) 
     client.log_metric(run.info.run_id, "bach_score", result["overall"])
     for name, rate in result["rates"].items():
         client.log_metric(run.info.run_id, "bach_" + name.replace(" ", "_"), rate)
+    if "repeated_notes" in result:
+        client.log_metric(run.info.run_id, "repeated_notes", result["repeated_notes"])
     client.set_tag(run.info.run_id, "bach_score_settings", settings)
     return result["overall"]
 

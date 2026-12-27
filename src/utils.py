@@ -5,6 +5,8 @@ import numpy as np
 import torch
 import yaml
 
+from src.data.vocab import LOWEST_PITCH
+
 # MLflow experiment that training, comparison and export share
 EXPERIMENT_NAME = "BachGen"
 
@@ -43,6 +45,8 @@ def build_export_data(checkpoint: dict) -> dict:
             'num_decoder_layers': checkpoint['num_decoder_layers'],
             'num_attention_heads': checkpoint['num_attention_heads'],
             'musical_position': checkpoint.get('musical_position', False),
+            'vocabulary': checkpoint.get('vocabulary', 1),
+            'lowest_pitch': checkpoint.get('lowest_pitch', LOWEST_PITCH),
             'embed_dropout': 0.0,
             'ffn_dropout': 0.0,
             'attn_dropout': 0.0,

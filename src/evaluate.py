@@ -21,6 +21,7 @@ import numpy as np
 import torch
 
 from rendering.midi import sequences_to_midi
+from src.data.vocab import START_FORMS
 from src.generate import generate_sequences
 from src.models.transformer import MusicTransformer, create_model
 from src.utils import build_export_data
@@ -31,6 +32,9 @@ DATA_PATH = PROJECT_PATH / "data" / "raw" / "Jsb16thSeparated.json"
 VOICE_PAIRS = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
 STEPS_PER_BEAT = 4
 REPEAT_STEPS = 4 * STEPS_PER_BEAT
+# How often the training chorales start in each of these ways, for models that are told the metre
+BARS = [form for form in START_FORMS if form != (24, 0)]
+BAR_COUNTS = [{(16, 12): 154, (16, 0): 54, (16, 8): 1, (12, 8): 8, (12, 0): 17}[form] for form in BARS]
 
 CHORD_SHAPES = {
     "major": (0, 4, 7), "minor": (0, 3, 7), "diminished": (0, 3, 6), "augmented": (0, 4, 8),
@@ -253,12 +257,15 @@ def load_model(path: Path) -> MusicTransformer:
     return model.eval()
 
 
-def generate_samples(model, start_pitches: list[int], length: int, seed: int, **sampling) -> list[np.ndarray]:
+def generate_samples(model, start_pitches: list[int], length: int, seed: int, allow_end: bool = False, **sampling) -> list[tuple]:
+    """Pitches of each sample, and which voices start a note at each step (None if the model can't tell)."""
     samples = []
+    bars = random.Random(seed).choices(BARS, BAR_COUNTS, k=len(start_pitches))
     for index, pitch in enumerate(start_pitches):
         with contextlib.redirect_stdout(io.StringIO()):
-            sequence = generate_sequences(model, length, start_midi_pitch=pitch, seed=seed + index, **sampling)[0]
-        samples.append(sequence.cpu().numpy())
+            sequences, starts = generate_sequences(model, length, start_midi_pitch=pitch, seed=seed + index, return_starts=True,
+                                                   bar=bars[index], allow_end=allow_end, **sampling)
+        samples.append((sequences[0].cpu().numpy(), None if starts[0] is None else starts[0].cpu().numpy()))
         print(f"Generated {index + 1}/{len(start_pitches)}", flush=True)
     return samples
 
@@ -280,12 +287,42 @@ def evaluate(samples: list[np.ndarray], data: dict, seed: int = 0) -> dict:
     return result
 
 
-def evaluate_model(model, data: dict, samples: int, length: int, seed: int = 0, **sampling) -> tuple[dict, list[np.ndarray]]:
+def repeated_note_rate(pitches: np.ndarray, starts: np.ndarray) -> tuple[int, int]:
+    """How many notes repeat the one just before them in the same voice, and how many notes there are."""
+    before, after = pitches[:-1], pitches[1:]
+    return int(((before == after) & starts[1:]).sum()), int(starts.sum())
+
+
+def evaluate_endings(model, samples: int, length: int, seed: int = 0, **sampling) -> dict:
+    """Let a model with an end token finish by itself, and describe how it does. The score can't judge this."""
+    if model.vocabulary != 2:
+        raise ValueError("This model has no end token")
+    bars = random.Random(seed).choices(BARS, BAR_COUNTS, k=samples)
+    pieces = []
+    for index, bar in enumerate(bars):
+        with contextlib.redirect_stdout(io.StringIO()):
+            piece = generate_sequences(model, length, start_midi_pitch=None, seed=seed + index, bar=bar, **sampling)[0].numpy()
+        # A piece that ends exactly at the limit counts as unfinished
+        pieces.append((piece, len(piece) < length // 4))
+    finished = [piece for piece, ended in pieces if ended]
+    return {"samples": samples, "ended": len(finished), "beats": [len(piece) / STEPS_PER_BEAT for piece in finished],
+            "ended_on_a_triad": sum(is_triad(piece[-1]) for piece in finished)}
+
+
+def is_triad(chord: np.ndarray) -> bool:
+    return CHORD_NAMES[CHORD_TABLE[pitch_class_mask(p for p in chord if p >= 0)]] in ("major", "minor")
+
+
+def evaluate_model(model, data: dict, samples: int, length: int, seed: int = 0, **sampling) -> tuple[dict, list[tuple]]:
     """Generate samples that start from the notes Bach's sopranos start from, and score them."""
     real_starts = [piece[0][0] for piece in data["train"] if piece[0][0] >= 0]
     start_pitches = random.Random(seed).choices(real_starts, k=samples)
     generated = generate_samples(model, start_pitches, length, seed, **sampling)
-    return evaluate(generated, data, seed), generated
+    result = evaluate([pitches for pitches, _ in generated], data, seed)
+    if model.vocabulary == 2:
+        repeated, notes = np.sum([repeated_note_rate(*sample) for sample in generated], axis=0)
+        result["repeated_notes"] = float(repeated / notes)
+    return result, generated
 
 
 def print_report(result: dict):
@@ -297,6 +334,13 @@ def print_report(result: dict):
         if name in result["rates"]:
             rate = f"   {result['rates'][name]:.1%}, real {result['real_rates'][name]:.1%}"
         print(f"  {name:<30}{ratio:6.2f}{rate}")
+    if "repeated_notes" in result:
+        print(f"\nRepeated notes: {result['repeated_notes']:.1%} (real chorales: about 13%). The score can't see them.")
+    if "endings" in result:
+        endings = result["endings"]
+        beats = f", after a median of {np.median(endings['beats']):g} beats" if endings["beats"] else ""
+        print(f"Endings: {endings['ended']} of {endings['samples']} pieces ended by themselves{beats}, "
+              f"{endings['ended_on_a_triad']} on a major or minor chord (real chorales: median 48 beats)")
     copies, real = result["longest_copy_beats"], result["real_longest_copy_beats"]
     print(f"\nLongest passage also found in the training chorales: median {np.median(copies):g} beats, "
           f"most {max(copies):g} (real chorales: median {np.median(real):g}, most {max(real):g})")
@@ -311,6 +355,8 @@ def main():
     parser.add_argument("--top_k", type=int, default=0)
     parser.add_argument("--top_p", type=float, default=0.9)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--endings", type=int, default=0,
+                        help="Also let this many pieces end by themselves, up to 80 beats. Slow, only for models with an end token")
     parser.add_argument("--output", type=Path, default=PROJECT_PATH / "outputs" / "evaluation",
                         help="Folder for the report and the MIDI files")
     args = parser.parse_args()
@@ -323,7 +369,12 @@ def main():
         parser.error("--length is longer than every real chorale")
 
     sampling = {"temperature": args.temperature, "top_k": args.top_k, "top_p": args.top_p}
-    result, samples = evaluate_model(load_model(args.model), data, args.samples, args.length, args.seed, **sampling)
+    model = load_model(args.model)
+    if args.endings and model.vocabulary != 2:
+        parser.error("--endings needs a model with an end token")
+    result, samples = evaluate_model(model, data, args.samples, args.length, args.seed, **sampling)
+    if args.endings:
+        result["endings"] = evaluate_endings(model, args.endings, min(80 * 16, model.seq_len // 4 * 4 - 4), args.seed, **sampling)
     result["settings"] = {"model": str(args.model), "length": args.length, "seed": args.seed, **sampling}
     print_report(result)
 
@@ -331,7 +382,7 @@ def main():
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "report.json").write_text(json.dumps(result, indent=2))
     with contextlib.redirect_stdout(io.StringIO()):
-        sequences_to_midi([torch.tensor(s) for s in samples], folder)
+        sequences_to_midi([torch.tensor(pitches) for pitches, _ in samples], folder, starts=[starts for _, starts in samples])
     print(f"\nReport and MIDI files saved to {folder}")
 
 

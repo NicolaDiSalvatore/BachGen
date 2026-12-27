@@ -185,3 +185,21 @@ def test_starting_config_out_of_range(run_main):
 
 def test_only_first_config_resumes(run_main):
     assert run_main("--run", "old_run") == [(2, "old_run"), (3, None)]
+
+
+def test_best_model_is_tested_with_its_own_vocabulary(run_main, monkeypatch, tmp_path):
+    # Both runs get the same loss, so the first one wins, but the last one uses other data
+    space = {name: [value] for name, value in vars(make_config(learning_rate=2, dataset="chorales")).items()}
+    config_path = tmp_path / "vocabularies.yaml"
+    config_path.write_text(yaml.dump({"search_space": {**space, "vocabulary": [1, 2]}}, sort_keys=False))
+    monkeypatch.setattr(train, "load_datasets", lambda dataset, vocabulary: (*[MagicMock(**{"get_max_seq_len.return_value": 32})] * 3, 60 * vocabulary))
+    tested = []
+    monkeypatch.setattr(train, "evaluate_model", lambda *args: tested.append(args[-1]) or 0.1)
+
+    assert len(run_main("--config", str(config_path))) == 2
+    assert tested == [60]
+
+
+def test_unknown_data_is_refused():
+    with pytest.raises(ValueError, match="can't be used"):
+        train.load_datasets("original", 2)

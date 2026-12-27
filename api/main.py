@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from huggingface_hub import hf_hub_download
 
 from rendering.midi import sequences_to_midi
+from src.data.vocab import LOWEST_PITCH
 from src.generate import generate_sequences, get_start_pitch_range
 from src.models.transformer import create_model
 
@@ -96,6 +97,8 @@ async def lifespan(app: FastAPI):
 
             model = create_model(
                 musical_position=config.get("musical_position", False),
+                vocabulary=config.get("vocabulary", 1),
+                lowest_pitch=config.get("lowest_pitch", LOWEST_PITCH),
                 vocab_size=config.get("vocab_size", 92),
                 seq_len=config.get("seq_len", 2048),
                 attention_hidden_dim=config.get(
@@ -233,7 +236,7 @@ def generate(req: GenerateRequest):
     tmp_dir = Path(tempfile.mkdtemp(prefix=f"{API_RUN_PREFIX}{run_id}"))
 
     try:
-        sequences = generate_sequences(
+        sequences, starts = generate_sequences(
             model=model,
             length=req.sequence_length,
             start_midi_pitch=req.start_pitch,
@@ -242,9 +245,10 @@ def generate(req: GenerateRequest):
             top_p=req.top_p,
             num_sequences=req.n_samples,
             seed=seed,
+            return_starts=True,
         )
 
-        midi_paths = sequences_to_midi(sequences, tmp_dir, return_output_paths=True)
+        midi_paths = sequences_to_midi(sequences, tmp_dir, starts=starts, return_output_paths=True)
 
         zip_path = tmp_dir / "generated_midis.zip"
         with zipfile.ZipFile(zip_path, "w") as z:
@@ -311,7 +315,7 @@ def gradio_generate(length_tokens, temperature, top_k, top_p, start_pitch, tempo
 
         seed_value = resolve_seed(seed)
 
-        sequences = generate_sequences(
+        sequences, starts = generate_sequences(
             model=model,
             length=int(length_tokens),
             start_midi_pitch=int(start_pitch),
@@ -320,9 +324,10 @@ def gradio_generate(length_tokens, temperature, top_k, top_p, start_pitch, tempo
             top_p=float(top_p),
             num_sequences=1,
             seed=seed_value,
+            return_starts=True,
         )
 
-        midi_paths = sequences_to_midi(sequences, tmp_dir, return_output_paths=True, tempo_bpm=tempo_value)
+        midi_paths = sequences_to_midi(sequences, tmp_dir, starts=starts, return_output_paths=True, tempo_bpm=tempo_value)
 
         if not midi_paths:
             raise gr.Error("No sequences generated")

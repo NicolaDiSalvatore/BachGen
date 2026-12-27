@@ -14,7 +14,7 @@ from mlflow.tracking import MlflowClient
 
 from rendering.midi import sequences_to_midi
 from src.data.dataset import BachDataset
-from src.data.vocab import encode_pitch
+from src.data.vocab import END, FIRST_PITCH, START_FORMS, decode_chorale, encode_pitch, impossible_tokens, start_token
 from src.models.transformer import MusicTransformer
 
 DEFAULT_MODEL_URI = "models:/TransformerBachDataset/latest"  # the name src.train registers
@@ -32,15 +32,23 @@ def get_min_pitch_from_model(model):
 
 def get_start_pitch_range(model):
     """Lowest and highest MIDI pitch the model has a token for (tokens 0 and 1 are pad and rest)."""
+    if model.vocabulary == 2:
+        return model.lowest_pitch, model.lowest_pitch + model.vocab_size - FIRST_PITCH - 1
     lowest = get_min_pitch_from_model(model) - 6
     return lowest, lowest + model.vocab_size - 3
 
 
-def generate_sequences(model: MusicTransformer, length: int, start_midi_pitch=60, temperature=1.0, top_k=0, top_p=0.9, num_sequences: int = 1, seed: int = None):
+def generate_sequences(model: MusicTransformer, length: int, start_midi_pitch=60, temperature=1.0, top_k=0, top_p=0.9, num_sequences: int = 1, seed: int = None,
+                       return_starts: bool = False, bar: tuple[int, int] = START_FORMS[0], allow_end: bool = True):
     """
-    Generates a music sequence using the model.
-    start_sequence: tensor or list of starting tokens
+    Generates music sequences using the model: tensors of [time steps, 4 voices], with -1 for rests.
     seed: optional random seed for reproducibility
+    return_starts: also return which voices start a note at each time step, or None for models that can't tell
+
+    Only for models with vocabulary 2:
+    start_midi_pitch: can be None, to let the model choose
+    bar: length of the bar and place of the first note in it, in 16th notes. The default is 4/4 with an upbeat of one beat
+    allow_end: False to always reach the full length
     """
     if seed is not None:
         random.seed(seed)
@@ -49,25 +57,33 @@ def generate_sequences(model: MusicTransformer, length: int, start_midi_pitch=60
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(seed)
     
-    min_pitch = get_min_pitch_from_model(model) - 6
     lowest, highest = get_start_pitch_range(model)
-    if not lowest <= start_midi_pitch <= highest:
+    if not (start_midi_pitch is None and model.vocabulary == 2) and not lowest <= start_midi_pitch <= highest:
         raise ValueError(f"start_midi_pitch must be between {lowest} and {highest}, got {start_midi_pitch}")
-    start_token = encode_pitch(start_midi_pitch, min_pitch)
+    if model.vocabulary == 2:
+        prompt = [start_token(*bar)]
+        if start_midi_pitch is not None:
+            prompt.append(FIRST_PITCH + start_midi_pitch - lowest)
+        total = 1 + length // 4 * 4
+    else:
+        prompt = [encode_pitch(start_midi_pitch, lowest)]
+        total = length
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = model.to(device)
 
-    sequences = []
+    sequences, starts = [], []
     for i in range(num_sequences):
         model.eval()
-        sequence = [start_token]
+        sequence = list(prompt)
 
         with torch.no_grad():
-            for _ in range(length-1):
+            while len(sequence) < total:
                 input_tensor = torch.tensor([sequence], device=device)
                 logits = model(input_tensor)[:, -1, :]
                 logits = logits / temperature
+                if model.vocabulary == 2:
+                    logits[:, impossible_tokens(sequence, allow_end)] = float('-inf')
 
 
                 if top_k > 0:
@@ -90,6 +106,14 @@ def generate_sequences(model: MusicTransformer, length: int, start_midi_pitch=60
                 probs = torch.nn.functional.softmax(logits, dim=-1)
                 next_token = torch.multinomial(probs, num_samples=1).item()
                 sequence.append(next_token)
+                if model.vocabulary == 2 and next_token == END:
+                    break
+
+        if model.vocabulary == 2:
+            pitches, note_starts = decode_chorale(sequence, lowest)
+            sequences.append(torch.tensor(pitches))
+            starts.append(torch.tensor(note_starts))
+            continue
 
         rest_token = 1
         pad_token = 0
@@ -98,14 +122,15 @@ def generate_sequences(model: MusicTransformer, length: int, start_midi_pitch=60
             if p == rest_token or p == pad_token:
                 decoded_sequence.append(-1)
             else:
-                decoded_sequence.append(int(p - 2 + min_pitch))
+                decoded_sequence.append(int(p - 2 + lowest))
 
         sequence = torch.tensor(decoded_sequence)
         if len(sequence) % 4 != 0:
             sequence = sequence[:-(len(sequence) % 4)]
         sequence = sequence.reshape(-1, 4)
         sequences.append(sequence)
-    return sequences
+        starts.append(None)
+    return (sequences, starts) if return_starts else sequences
 
 
 def save_config(config: dict, output_path: Path, timestamp: str) -> None:
@@ -152,9 +177,9 @@ def generate_music(num_sequences: int, sequence_length: int, temperature: float,
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     outputs_dir = Path(project_path / "outputs")
 
-    sequences = generate_sequences(model, length=sequence_length, start_midi_pitch=start_midi_pitch, temperature=temperature, top_k=top_k, top_p=top_p, num_sequences=num_sequences)
+    sequences, starts = generate_sequences(model, length=sequence_length, return_starts=True, start_midi_pitch=start_midi_pitch, temperature=temperature, top_k=top_k, top_p=top_p, num_sequences=num_sequences)
 
-    sequences_to_midi(sequences, outputs_dir, timestamp)
+    sequences_to_midi(sequences, outputs_dir, timestamp, starts=starts)
 
     config = {'num_sequences': num_sequences,
               'sequence_length': sequence_length,

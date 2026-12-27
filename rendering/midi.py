@@ -13,16 +13,22 @@ def sequences_to_midi(
         voice_humanization=[3, 2, 3, 2],
         tempo_bpm=72,
         return_output_paths: bool = False,
-        ref_seq_len: int = None
+        ref_seq_len: int = None,
+        starts: list = None
 ):
     """
     Convert a batch of sequence tensors to MIDI files.
+
+    starts: for each sequence, which voices start a note at each time step, or None if that isn't known.
+    With it, repeated notes are played again instead of being joined.
     """
     print(f"Using tempo_bpm: {tempo_bpm}")
     voice_names = ["Soprano", "Alto", "Tenor", "Bass"]
     time_step = 60 / tempo_bpm / 4  # sixteenth note duration in seconds
     print(f"Time step (per token): {time_step}")
 
+
+    repeat_gap = time_step / 4  # a short silence, so that a repeated note is heard
 
     output_paths = []
     for idx, sequence in enumerate(sequences):
@@ -43,17 +49,19 @@ def sequences_to_midi(
 
         start_time = 0.0
 
-        for timestep in sequence:
+        note_starting = None if starts is None else starts[idx]
+        for step, timestep in enumerate(sequence):
             for voice_idx, pitch in enumerate(timestep):
                 prev_pitch = prev_pitches[voice_idx]
 
-                if pitch != prev_pitch:
+                repeated = note_starting is not None and pitch == prev_pitch and pitch != -1 and bool(note_starting[step][voice_idx])
+                if pitch != prev_pitch or repeated:
                     if prev_pitch != -1:
                         note = pretty_midi.Note(
                             velocity=int(prev_velocities[voice_idx]),
                             pitch=int(prev_pitch),
                             start=note_starts[voice_idx],
-                            end=start_time
+                            end=start_time - repeat_gap if repeated else start_time
                         )
                         instruments[voice_idx].notes.append(note)
 

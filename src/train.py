@@ -29,9 +29,10 @@ from torch.optim.lr_scheduler import ReduceLROnPlateau
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 
+from src.data.chorales import ChoraleDataset
 from src.data.dataloader import collate_fn
 from src.data.dataset import BachDataset
-from src.data.vocab import get_vocab_size
+from src.data.vocab import HIGHEST_PITCH, LOWEST_PITCH, get_vocab_size
 from src.early_stopping import EarlyStopping
 from src.models.transformer import MusicTransformer, PositionalMusicTransformer, create_model
 from src.utils import EXPERIMENT_NAME
@@ -141,6 +142,8 @@ class Config:
     attn_proj_dropout: float
     weight_decay: float
     musical_position: bool = False
+    vocabulary: int = 1  # see src/data/vocab.py
+    dataset: str = "original"  # or "chorales", from scripts.build_dataset
 
 
 def generate_configs(config: Config, search_space: dict):
@@ -270,6 +273,8 @@ def train_and_validate_one_epoch(
         'num_decoder_layers': model.num_decoder_layers,
         'num_attention_heads': model.num_attention_heads,
         'musical_position': isinstance(model, PositionalMusicTransformer),
+        'vocabulary': model.vocabulary,
+        'lowest_pitch': getattr(model, 'lowest_pitch', LOWEST_PITCH),
         'validation_metric': VALIDATION_METRIC,
         'early_stopping_counter': early_stopping.counter,
         'early_stopping_best_loss': early_stopping.best_loss,
@@ -322,6 +327,7 @@ def train_and_validate(config: Config,
 
     if checkpoint is not None:
         model = create_model(musical_position=checkpoint.get("musical_position", False),
+                                 vocabulary=checkpoint.get("vocabulary", 1),
                                  seq_len=max_seq_len,
                                  vocab_size=vocab_size,
                                  attention_hidden_dim=checkpoint["attention_hidden_size"],
@@ -338,6 +344,7 @@ def train_and_validate(config: Config,
         print(f"Unexpected keys: {unexpected_keys}")
     else:
         model = create_model(musical_position=config.musical_position,
+                                 vocabulary=config.vocabulary,
                                  seq_len=max_seq_len,
                                  vocab_size=vocab_size,
                                  attention_hidden_dim=config.attention_hidden_size,
@@ -383,6 +390,7 @@ def train_and_validate(config: Config,
         print(f"Restored early stopping: counter={early_stopping.counter}, best_loss={early_stopping.best_loss}")
         best_checkpoint = torch.load(run_path / "checkpoints" / "best_val.pth", weights_only=False, map_location=DEVICE)
         best_model = create_model(musical_position=best_checkpoint.get("musical_position", False),
+                                      vocabulary=best_checkpoint.get("vocabulary", 1),
                                       seq_len=max_seq_len,
                                       vocab_size=vocab_size,
                                       attention_hidden_dim=best_checkpoint["attention_hidden_size"],
@@ -439,6 +447,8 @@ def train_and_validate(config: Config,
                 'num_decoder_layers': config.num_decoder_layers,
                 'num_attention_heads': config.num_attention_heads,
                 'musical_position': isinstance(best_model, PositionalMusicTransformer),
+                'vocabulary': best_model.vocabulary,
+                'lowest_pitch': getattr(best_model, 'lowest_pitch', LOWEST_PITCH),
                 "rng_state": {
                     "torch": torch.get_rng_state(),
                     "cuda": torch.cuda.get_rng_state_all(),
@@ -520,21 +530,27 @@ def parse_args():
     return parser.parse_args()
 
 
-def main():
-    args = parse_args()
+def load_datasets(dataset: str, vocabulary: int) -> tuple:
+    """Training, validation and test sets, and the size of the vocabulary they use."""
+    if dataset == "chorales":
+        sets = [ChoraleDataset(split, vocabulary, augment=split == "train") for split in ("train", "valid", "test")]
+        return *sets, get_vocab_size(LOWEST_PITCH, HIGHEST_PITCH, vocabulary)
+    if dataset != "original" or vocabulary != 1:
+        raise ValueError(f"Dataset {dataset!r} doesn't exist or can't be used with vocabulary {vocabulary}")
 
     raw_training_set = BachDataset(split='train')
-    min_pitch = raw_training_set.get_min_pitch()
-    max_pitch = raw_training_set.get_max_pitch()
-
-
     AUGMENT_RANGE = 6
-    min_pitch_aug = min_pitch - AUGMENT_RANGE
-    max_pitch_aug = max_pitch + AUGMENT_RANGE
+    min_pitch_aug = raw_training_set.get_min_pitch() - AUGMENT_RANGE
+    max_pitch_aug = raw_training_set.get_max_pitch() + AUGMENT_RANGE
+    print(f"Pitches after transposing: {min_pitch_aug} to {max_pitch_aug}")
+    return (BachDataset(split='train', min_pitch=min_pitch_aug, augment=True),
+            BachDataset(split='valid', min_pitch=min_pitch_aug, augment=False),
+            BachDataset(split='test', min_pitch=min_pitch_aug, augment=False),
+            get_vocab_size(min_pitch=min_pitch_aug, max_pitch=max_pitch_aug))
 
-    training_set = BachDataset(split='train', min_pitch=min_pitch_aug, augment=True)
-    validation_set = BachDataset(split='valid', min_pitch=min_pitch_aug, augment=False)
-    test_set = BachDataset(split='test', min_pitch=min_pitch_aug, augment=False)
+
+def main():
+    args = parse_args()
 
     with open(args.config, "r") as f:
         config_data = yaml.safe_load(f)
@@ -610,8 +626,14 @@ def main():
         raise ValueError(f"Starting config {first_config} doesn't exist: there are {len(configs)} configs")
 
     best_overall_validation_loss = float("inf")
+    datasets = {}
 
     for i, config in enumerate(configs[first_config:], start=first_config):
+
+        data_choice = (config.dataset, config.vocabulary)
+        if data_choice not in datasets:
+            datasets[data_choice] = load_datasets(*data_choice)
+        training_set, validation_set, test_set, vocab_size = datasets[data_choice]
 
         num_workers = 4 if torch.cuda.is_available() else 0
         pin_memory = True if torch.cuda.is_available() else False
@@ -620,7 +642,6 @@ def main():
         validation_loader = DataLoader(validation_set, batch_size=config.batch_size, collate_fn=collate_fn, num_workers=num_workers, pin_memory=pin_memory)
         test_loader = DataLoader(test_set, batch_size=config.batch_size, collate_fn=collate_fn, num_workers=num_workers, pin_memory=pin_memory)
         max_seq_len = max(training_set.get_max_seq_len(), validation_set.get_max_seq_len(), test_set.get_max_seq_len())
-        vocab_size = get_vocab_size(min_pitch=min_pitch_aug, max_pitch=max_pitch_aug)
 
         print('Training set has {} instances'.format(len(training_set)))
         # for i, data in enumerate(training_loader):
@@ -630,12 +651,7 @@ def main():
         print('Validation set has {} instances'.format(len(validation_set)))
         print('Test set has {} instances'.format(len(test_set)))
         print(f"Max seq length: {max_seq_len}")
-        print(f"Max pitch: {max_pitch}")
-        print(f"Min pitch: {min_pitch}")
-        print(f"Augmented Max pitch: {max_pitch_aug}")
-        print(f"Augmented Min pitch: {min_pitch_aug}")
-        print(f"Pad token: {0}")
-        print(f"Rest token: {1}")
+        print(f"Dataset: {config.dataset}, vocabulary version: {config.vocabulary}")
         print(f"Vocab size: {vocab_size}")
         print(f"CONFIG {i}")
         random.seed(config.seed)
@@ -685,6 +701,7 @@ def main():
                 best_run_id = run.info.run_id
                 best_overall_validation_loss = best_validation_loss
                 best_overall_model = best_model
+                best_overall_test = test_loader, vocab_size
                 mlflow.pytorch.log_model(best_model, name="best_model")
                 mlflow.log_metric("best_validation_loss", best_validation_loss)
                 mlflow.set_tag(f"run_id_config{i}", run.info.run_id)
@@ -695,7 +712,7 @@ def main():
     print(f"run_id of the best model: {best_run_id}")
 
     with mlflow.start_run():
-        avg_test_loss = evaluate_model(best_overall_model, get_evaluation_loss_fn(loss_fn), test_loader, vocab_size)
+        avg_test_loss = evaluate_model(best_overall_model, get_evaluation_loss_fn(loss_fn), *best_overall_test)
         mlflow.pytorch.log_model(
             best_overall_model,
             artifact_path="best_model",

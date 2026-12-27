@@ -37,6 +37,7 @@ import torch
 from torch import Tensor
 from torch.nn import Dropout, Module
 
+from src.data.vocab import FIRST_PITCH, FIRST_START, HOLD, LOWEST_PITCH, PAD, START_FORMS
 from src.layers.embedding import Embedding
 from src.layers.feed_forward import FeedForward
 from src.layers.linear import Linear
@@ -84,6 +85,8 @@ class Decoder(Module):
 
 
 class MusicTransformer(Module):
+    vocabulary = 1  # on the class, because the deployed model skips __init__
+
     def __init__(self, vocab_size, seq_len, attention_hidden_dim, feedforward_hidden_dim, num_decoder_layers, num_attention_heads, embed_dropout=0.05, ffn_dropout: float = 0.1, attn_dropout: float = 0.1, attn_proj_dropout: float = 0.1) -> None:
         super().__init__()
         self.num_decoder_layers = num_decoder_layers
@@ -160,5 +163,58 @@ class PositionalMusicTransformer(MusicTransformer):
         return self.embedding(x) + self.voice_embedding(voice) + self.beat_embedding(place_in_beat)
 
 
-def create_model(musical_position: bool = False, **kwargs) -> MusicTransformer:
+class BarMusicTransformer(MusicTransformer):
+    """MusicTransformer for vocabulary 2. It's also told each token's voice, its place in the bar, and the note that HOLD holds.
+
+    The first token gives the metre and the place in the bar where the piece starts.
+    """
+    vocabulary = 2
+    NUM_VOICES = 4
+    STEPS_PER_BEAT = 4
+    BAR_LENGTHS = sorted({length for length, _ in START_FORMS})
+
+    def __init__(self, *args, lowest_pitch: int = LOWEST_PITCH, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.lowest_pitch = lowest_pitch
+        self.voice_embedding = Embedding(vocab_size=self.NUM_VOICES, d_model=self.attention_hidden_dim)
+        self.step_embedding = Embedding(vocab_size=self.STEPS_PER_BEAT, d_model=self.attention_hidden_dim)
+        # One row for each beat of each metre: 3/4, 4/4 and 3/2
+        self.bar_embedding = Embedding(vocab_size=sum(self.BAR_LENGTHS) // self.STEPS_PER_BEAT, d_model=self.attention_hidden_dim)
+        first_rows = [sum(other for other in self.BAR_LENGTHS if other < length) // self.STEPS_PER_BEAT for length, _ in START_FORMS]
+        self.register_buffer("forms", torch.tensor([[*form, row] for form, row in zip(START_FORMS, first_rows)]), persistent=False)
+
+    def sounding_tokens(self, notes: Tensor) -> Tensor:
+        """Replace every HOLD with the token of the note it holds."""
+        batch, length = notes.shape
+        grid = torch.nn.functional.pad(notes, (0, -length % self.NUM_VOICES), value=PAD).reshape(batch, -1, self.NUM_VOICES)
+        steps = torch.arange(grid.size(1), device=notes.device).reshape(1, -1, 1)
+        last_change = torch.where(grid == HOLD, 0, steps).cummax(dim=1).values
+        return grid.gather(1, last_change).reshape(batch, -1)[:, :length]
+
+    def embed(self, x: Tensor) -> Tensor:
+        start, notes = x[:, 0], x[:, 1:]
+        if ((start < FIRST_START) | (start >= FIRST_PITCH)).any():
+            raise ValueError("Sequences must begin with a start token")
+        embedded = self.embedding(x[:, :1])
+        if notes.size(1) == 0:
+            return embedded
+
+        index = torch.arange(notes.size(1), device=x.device)
+        step = index // self.NUM_VOICES
+        bar_length, first_place, first_row = self.forms[start - FIRST_START].unsqueeze(-1).unbind(dim=1)
+        place = (first_place + step) % bar_length
+        music = (self.embedding(self.sounding_tokens(notes))
+                 + (notes == HOLD).unsqueeze(-1) * self.embedding(torch.full_like(notes[:1, :1], HOLD))
+                 + self.voice_embedding(index % self.NUM_VOICES)
+                 + self.step_embedding(place % self.STEPS_PER_BEAT)
+                 + self.bar_embedding(first_row + place // self.STEPS_PER_BEAT))
+        return torch.cat([embedded, music], dim=1)
+
+
+def create_model(musical_position: bool = False, vocabulary: int = 1, lowest_pitch: int = LOWEST_PITCH, **kwargs) -> MusicTransformer:
+    """Vocabulary 2 always includes the musical position."""
+    if vocabulary == 2:
+        return BarMusicTransformer(lowest_pitch=lowest_pitch, **kwargs)
+    if vocabulary != 1:
+        raise ValueError(f"Unknown vocabulary: {vocabulary}")
     return (PositionalMusicTransformer if musical_position else MusicTransformer)(**kwargs)

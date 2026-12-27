@@ -26,12 +26,13 @@ Run the tests and lint before every commit. A bug fix needs a test that fails wi
 - `src/train.py`: training and config sweep, logged to MLflow (`sqlite:///mlflow.db`)
 - `src/models/transformer.py`, `src/layers/`: the model, with relative attention
 - `src/data/`: dataset, vocabulary and batching
+- `scripts/download_chorales.py`, then `python -m scripts.build_dataset`: make `data/external/chorales.json`, described in `data/DATASET.md`. Never commit the music in `data/external/`
 
 ## Things that are easy to break
 
-- **Tokens:** 0 is padding, 1 is a rest, pitches start at 2. Each 16th-note step is 4 tokens in the order soprano, alto, tenor, bass, so useful lengths are multiples of 4.
+- **Tokens** come in two versions, explained in `src/data/vocab.py`, and each model says which one it uses (`model.vocabulary`). Version 1, used by the deployed model: 0 is padding, 1 is a rest, pitches start at 2. Each 16th-note step is 4 tokens in the order soprano, alto, tenor, bass, so useful lengths are multiples of 4. Version 2 starts with a token for the metre and upbeat, and has tokens for held notes and the end.
 - **The deployed model is a pickled object.** `deploy/model.pth` needs the current module paths, class names and parameter names. It also skips `__init__`, so attributes added there won't exist on it: give them a fallback. Test model changes against this file.
-- **Sizes come from the model.** It has a vocabulary of 60 and a maximum of 2,560 tokens. Read them from the model or its weights, don't hardcode them.
+- **Sizes come from the model.** The deployed one has a vocabulary of 60 and a maximum of 2,560 tokens. Read them from the model or its weights, don't hardcode them.
 - **Start pitch:** the valid range depends on the model (30-87 now). Use `get_start_pitch_range`.
 - **Validation loss** is plain cross-entropy without padding or label smoothing. Runs from before December 2026 used another scale, so don't compare them.
 - **Resuming must match an uninterrupted run**, including random state. A test checks this.

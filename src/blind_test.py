@@ -38,9 +38,9 @@ def make_test(models: dict, start_pitches: list[int], length: int, seed: int, fo
     key = []
     for index in range(len(start_pitches)):
         names = order.sample(list(models), 2)
-        pair = [torch.tensor(samples[name][index]) for name in names]
+        pitches, starts = zip(*(samples[name][index] for name in names))
         with contextlib.redirect_stdout(io.StringIO()):
-            paths = sequences_to_midi(pair, folder, return_output_paths=True)
+            paths = sequences_to_midi([torch.tensor(p) for p in pitches], folder, return_output_paths=True, starts=starts)
         for label, path in zip("AB", paths):
             path.replace(listen / f"pair{index + 1:02}_{label}.mid")
         key.append(dict(zip("AB", names)))
@@ -100,7 +100,7 @@ def main():
     models = {}
     for run_id in args.runs:
         params = client.get_run(run_id).data.params
-        name = f"musical_position={params.get('musical_position')}, seed={params.get('seed')}, run={run_id}"
+        name = f"musical_position={params.get('musical_position')}, vocabulary={params.get('vocabulary', 1)}, seed={params.get('seed')}, run={run_id}"
         models[name] = load_run_model(client, run_id)
 
     with open(DATA_PATH) as f:

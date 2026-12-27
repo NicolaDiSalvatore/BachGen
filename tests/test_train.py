@@ -86,6 +86,8 @@ def test_main_runs(mock_dataclasses_asdict, mock_asdict, mock_get_vocab_size, mo
     mock_config_instance.batch_size = 4
     mock_config_instance.seed = 42
     mock_config_instance.accumulation_steps = 1
+    mock_config_instance.dataset = "original"
+    mock_config_instance.vocabulary = 1
     mock_generate_configs.return_value = [mock_config_instance]
 
     mock_dataset_instance = MagicMock()

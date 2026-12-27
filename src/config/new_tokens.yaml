@@ -1,0 +1,20 @@
+# Do the new tokens help? Version 1 is the musical position model, version 2 adds holds, bars and an end.
+# Both train on the new dataset. Their validation losses can't be compared: holds are easy to guess.
+search_space:
+  attention_hidden_size: [256]
+  feedforward_hidden_size: [512]
+  num_decoder_layers: [4]
+  num_attention_heads: [8]
+  epochs: [150]
+  seed: [0, 1, 2, 3]
+  learning_rate: [0.0003]
+  batch_size: [8]
+  accumulation_steps: [1]
+  embed_dropout: [0.1]
+  ffn_dropout: [0.2]
+  attn_dropout: [0.2]
+  attn_proj_dropout: [0.1]
+  weight_decay: [0.01]
+  musical_position: [true]
+  dataset: [chorales]
+  vocabulary: [1, 2]
