@@ -20,14 +20,19 @@ def finished_runs(sweep: str) -> list:
     return [run for run in runs if "best_validation_loss" in run.data.metrics]
 
 
+def load_run_model(client: MlflowClient, run_id: str):
+    """Load a run's best epoch."""
+    with tempfile.TemporaryDirectory() as folder:
+        return load_model(client.download_artifacts(run_id, "checkpoints/best_val.pth", folder))
+
+
 def score_run(client: MlflowClient, run, data: dict, samples: int, length: int) -> float:
     """Score the run's best epoch, unless it already has a score with these settings."""
     settings = f"{samples} samples of {length} tokens"
     if run.data.tags.get("bach_score_settings") == settings:
         return run.data.metrics["bach_score"]
 
-    with tempfile.TemporaryDirectory() as folder:
-        model = load_model(client.download_artifacts(run.info.run_id, "checkpoints/best_val.pth", folder))
+    model = load_run_model(client, run.info.run_id)
     result, _ = evaluate_model(model, data, samples, length, temperature=1.0, top_k=0, top_p=0.9)
 
     client.log_metric(run.info.run_id, "bach_score", result["overall"])
