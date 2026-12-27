@@ -1,9 +1,10 @@
+import hashlib
 import io
 import zipfile
 
 import pytest
 
-from scripts.download_chorales import extract_chorales
+from scripts.download_chorales import extract_chorales, extract_music21
 
 
 def make_archive(chorales, licence=True):
@@ -35,3 +36,17 @@ def test_bad_download_keeps_existing_files(tmp_path, chorales, licence):
     with pytest.raises(ValueError, match="Unexpected download"):
         extract_chorales(make_archive(chorales, licence), tmp_path)
     assert (tmp_path / "chor001.krn").read_text() == "good"
+
+
+def test_music21_keeps_only_bach_and_checks_the_file(tmp_path):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as z:
+        for name in ("bach/bwv1.6.mxl", "bach/notes.txt", "mozart/k80.mxl", "license.txt"):
+            z.writestr(f"music21/corpus/{name}", name)
+    archive = buffer.getvalue()
+    folder = tmp_path / "music21"
+    assert extract_music21(archive, folder, hashlib.sha256(archive).hexdigest()) == 1
+    assert {path.name for path in folder.iterdir()} == {"bwv1.6.mxl", "license.txt"}
+    with pytest.raises(ValueError, match="changed"):
+        extract_music21(archive + b"x", folder, hashlib.sha256(archive).hexdigest())
+    assert len(list(folder.iterdir())) == 2
