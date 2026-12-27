@@ -23,7 +23,7 @@ from huggingface_hub import hf_hub_download
 
 from rendering.midi import sequences_to_midi
 from src.generate import generate_sequences, get_start_pitch_range
-from src.models.transformer import MusicTransformer
+from src.models.transformer import create_model
 
 try:
     result = subprocess.run(["fluidsynth", "--version"], capture_output=True)
@@ -94,7 +94,8 @@ async def lifespan(app: FastAPI):
             config = checkpoint["config"]
             logger.info(f"Loading model with config: {config}")
 
-            model = MusicTransformer(
+            model = create_model(
+                musical_position=config.get("musical_position", False),
                 vocab_size=config.get("vocab_size", 92),
                 seq_len=config.get("seq_len", 2048),
                 attention_hidden_dim=config.get(

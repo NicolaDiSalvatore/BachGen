@@ -5,6 +5,9 @@ import numpy as np
 import torch
 import yaml
 
+# MLflow experiment that training, comparison and export share
+EXPERIMENT_NAME = "BachGen"
+
 
 def set_seed(seed: int):
     random.seed(seed)
@@ -39,6 +42,7 @@ def build_export_data(checkpoint: dict) -> dict:
             'feedforward_hidden_dim': checkpoint['feedforward_hidden_dim'],
             'num_decoder_layers': checkpoint['num_decoder_layers'],
             'num_attention_heads': checkpoint['num_attention_heads'],
+            'musical_position': checkpoint.get('musical_position', False),
             'embed_dropout': 0.0,
             'ffn_dropout': 0.0,
             'attn_dropout': 0.0,

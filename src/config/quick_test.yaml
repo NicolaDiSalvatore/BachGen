@@ -1,0 +1,17 @@
+# One epoch, to check that training and MLflow work before a long run
+search_space:
+  attention_hidden_size: [64]
+  feedforward_hidden_size: [64]
+  num_decoder_layers: [1]
+  num_attention_heads: [2]
+  epochs: [1]
+  seed: [0]
+  learning_rate: [0.0003]
+  batch_size: [8]
+  accumulation_steps: [1]
+  embed_dropout: [0.1]
+  ffn_dropout: [0.1]
+  attn_dropout: [0.1]
+  attn_proj_dropout: [0.1]
+  weight_decay: [0.01]
+  musical_position: [true]

@@ -114,13 +114,16 @@ class MusicTransformer(Module):
         self.softmax = Softmax()
 
 
+    def embed(self, x: Tensor) -> Tensor:
+        return self.embedding(x)
+
     def forward(self, x: Tensor) -> Tensor:
         # x.shape: (batch, seq_len)
         assert x.dtype == torch.long
         assert x.min().item() >= 0, f"min token = {x.min()}"
         assert x.max().item() < self.vocab_size, f"max token = {x.max()}, vocab={self.vocab_size}"
         # print(f"Input shape: {x.shape}")
-        x = self.embedding(x) # (batch, seq_len, input_dim)
+        x = self.embed(x) # (batch, seq_len, input_dim)
 
         x = self.embed_dropout(x)
         # print(f"Shape after embedding: {x.shape}")
@@ -135,3 +138,27 @@ class MusicTransformer(Module):
         assert not torch.isnan(x).any(), "NaNs after output projection"
         # print(f"Model output Shape: {x.shape}")
         return x
+
+
+class PositionalMusicTransformer(MusicTransformer):
+    """MusicTransformer that is also told the voice and the place in the beat of every token.
+
+    Sequences must start at the soprano of the first 16th note of a beat, as the chorales do.
+    """
+    NUM_VOICES = 4
+    STEPS_PER_BEAT = 4
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.voice_embedding = Embedding(vocab_size=self.NUM_VOICES, d_model=self.attention_hidden_dim)
+        self.beat_embedding = Embedding(vocab_size=self.STEPS_PER_BEAT, d_model=self.attention_hidden_dim)
+
+    def embed(self, x: Tensor) -> Tensor:
+        index = torch.arange(x.size(1), device=x.device)
+        voice = index % self.NUM_VOICES
+        place_in_beat = (index // self.NUM_VOICES) % self.STEPS_PER_BEAT
+        return self.embedding(x) + self.voice_embedding(voice) + self.beat_embedding(place_in_beat)
+
+
+def create_model(musical_position: bool = False, **kwargs) -> MusicTransformer:
+    return (PositionalMusicTransformer if musical_position else MusicTransformer)(**kwargs)

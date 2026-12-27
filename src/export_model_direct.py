@@ -3,10 +3,10 @@ import os
 
 import torch
 
-from src.utils import build_export_data
+from src.utils import EXPERIMENT_NAME, build_export_data
 
 
-def export_best_model_direct(experiments_dir="experiments/transformer_bach_dataset", output_path="deploy/model.pth"):
+def export_best_model_direct(experiments_dir=f"experiments/{EXPERIMENT_NAME}", output_path="deploy/model.pth"):
     """
     Exports the best model by scanning local checkpoint files directly, bypassing MLflow DB.
     """
