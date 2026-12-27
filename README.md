@@ -5,7 +5,14 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 [![HuggingFace Space](https://img.shields.io/badge/🤗%20Space-live%20demo-yellow)](https://huggingface.co/spaces/NicolaDiSalvatore/BachGen)
 
-**BachGen** generates Bach chorale-style music using a custom MusicTransformer. It encodes 4-voice SATB chorales as pitch token sequences and trains with next-token prediction, producing MIDI output you can download or play back directly.
+**BachGen** tackles a hard problem in music generation: writing four voices that each work as a melody and still form good harmony together, learned only from a few hundred Bach chorales.
+
+- **New chorales:** four-voice music in the style of Bach, from a MusicTransformer built from scratch
+- **MIDI and audio:** download MIDI to edit, or listen to a WAV version (needs Fluidsynth)
+- **Web page:** generate and play chorales in the browser with Gradio
+- **Controls:** choose the length, starting pitch, tempo and how adventurous the sampling is
+- **API:** generate and download chorales from your own code with FastAPI
+- **Quality score:** compare the results with real Bach on eleven musical features, and check for copied passages
 
 > **Try it now →** [huggingface.co/spaces/NicolaDiSalvatore/BachGen](https://huggingface.co/spaces/NicolaDiSalvatore/BachGen)
 
